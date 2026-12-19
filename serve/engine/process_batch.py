@@ -4,7 +4,7 @@ from __future__ import annotations
 import queue
 import time
 
-from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
+from serve.api.logprobs import READOUT_KEY, parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied
 from serve.engine.process_control import DeadlinePassed, ProgressDeadline, ProgressPump, _NO_LINE
 from serve.prompt import PromptText, room_error
@@ -123,6 +123,8 @@ class EngineBatch:
         first, last0 = [], self.last   # reused prefix of the first run; `last` before this request's first DONE
         self.read_ms = 0.0             # the prompt-read time of every run this request makes
         self.net_read = None           # ... and the time and tokens of the runs that report a net read
+        self.last_readout = None
+        is_readout = bool((sampling or {}).get(READOUT_KEY)) and max_new == 0
         try:
             attach()
             while True:   # loops when a request alone in a slot returns to solo
@@ -142,7 +144,7 @@ class EngineBatch:
                     # a continuous engine runs every request in a slot (a lone one's window is the solo window)
                     alone = not any(self.slot_busy) and self.waiting == 0 and (any_slot or not self.info.get("slot0_solo")) \
                         and not self.info.get("continuous")
-                    if alone and left > 1 and any_slot:
+                    if alone and (left > 1 or is_readout) and any_slot:
                         solo_meets = meets()
                         solo_slot = self.pick_slot(solo_meets, size(), session, pin_session, turns,
                                                    self.slot_hint(stamps))
@@ -153,7 +155,7 @@ class EngineBatch:
                             self.slot_busy[solo_slot] = True
                             self.claim_slot(solo_slot, session)
                             reserved, reserved_gen = solo_slot, self.gen
-                if alone and left > 1:
+                if alone and (left > 1 or is_readout):
                     if solo_slot is not None:
                         head = f"SGENI {solo_slot} {left}{gen_keys()} {embeddings}" if embeddings else \
                             f"SGEN {solo_slot} {left}{gen_keys()}"
@@ -311,13 +313,13 @@ class EngineBatch:
                         slot_ctx = int((self.info or {}).get("slot_context") or 0) or self.max_context
                         room = slot_ctx - size() - SLOT_MARGIN
                         left = cap_limit - len(out)
-                        if left < 1 or room < 1:
-                            if out or left < 1:
+                        if (left < 1 and not is_readout) or room < 1:
+                            if out or (left < 1 and not is_readout):
                                 self._carry_run(carry, first, last0, True)
                                 stamp_eff()
                                 return
                             raise room_error(size(), slot_ctx)
-                        left = min(left, room)                  # the slot's room
+                        left = 0 if is_readout else min(left, room)  # the slot's room
                         while not self.slot_q[slot].empty():
                             self.slot_q[slot].get_nowait()
                         with self.slot_cv:              # another request waits to be admitted: the engine waits for it

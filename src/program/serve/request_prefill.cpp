@@ -2,6 +2,9 @@
 #include "prompt_parts.hpp"
 #include "request.hpp"
 
+#include <algorithm>
+#include <array>
+
 namespace basalt::program::serve {
 
 Flow Request::read_prompt() {
@@ -51,9 +54,10 @@ Flow Request::read_prompt() {
     // The ids past `reply=N` are the reply this request continues (a thinking budget closed, the reply goes on): no turn
     // begins in them, and a checkpoint there would push out the turn boundary the next turn of the chat needs.
     const int64_t turn_end = req_reply > 0 && req_reply < n ? req_reply : n;
-    turn_at = runtime_.o.prompt_cache > 0 ? turn_boundary(ids, turn_end, resume, runtime_.o.turn_token, runtime_.o.reply_role_token,
-                                                          turn_checkpoint_at_last_token())
-                                          : -1;
+    turn_at = runtime_.o.prompt_cache > 0 && !req_disposable
+                  ? turn_boundary(ids, turn_end, resume, runtime_.o.turn_token, runtime_.o.reply_role_token,
+                                  turn_checkpoint_at_last_token())
+                  : -1;
     // (opt-in) a short turn of --tail-role-token's role right before the new assistant turn (the server's
     // trailing reasoning-effort turn) stays out of the checkpoint, so the next request - another effort, or the
     // next turn of the chat - finds the conversation without it
@@ -89,6 +93,7 @@ Flow Request::read_prompt() {
         // at a picture's edge
         if (end > std::max(resume, root_at) && end < last) media_at = end;
     }
+    ckpt_at = runtime_.o.prompt_cache > 0 && req_ckpt_at > resume && req_ckpt_at < n - 1 ? req_ckpt_at : -1;
     limit_parts();
     at = read_from;
     // the last window of the last windowed part carries the last prompt token too: the first generated
@@ -96,7 +101,9 @@ Flow Request::read_prompt() {
     fold_p0 = n - 1;
     defer_read = -1;
     prompt_parts_begin();
-    for (const int64_t to : {root_at, media_prefix_at, media_at, turn_at, n - 1}) {
+    std::array<int64_t, 6> stops{root_at, media_prefix_at, media_at, ckpt_at, turn_at, n - 1};
+    std::sort(stops.begin(), stops.end());
+    for (const int64_t to : stops) {
         if (to <= at) continue;
         const bool time_media = first_token_timing && !runtime_.req_imgs.empty();
         const auto start = time_media ? Clock::now() : Clock::time_point{};

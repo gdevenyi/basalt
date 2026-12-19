@@ -692,6 +692,15 @@ cost-cache-write.doc = {type = "USD per million tokens, at least 0", default = "
 cost-cache-hit.flag = {value = "USD", type = "cost"}
 cost-cache-hit.help = "price per million reused (cache-hit) input tokens (default: same as --cost-in)"
 cost-cache-hit.doc_in = "cost-cache-write"
+decision-max-cot-share.flag = {value = "SHARE", type = "float", default = -1.0, scope = "entry"}
+decision-max-cot-share.help = "maximum share of decision requests allowed to escalate to CoT in the sliding window (0..1; negative = unlimited, default -1)"
+decision-max-cot-share.doc = {type = "number (0..1, negative = off)", default = "`-1` (unlimited)", text = "Cap the fraction of `/v1/systemone`, `/v1/decisions` and `/v1/decide` requests that escalate to chain-of-thought reasoning over `--decision-cot-window`."}
+decision-cot-window.flag = {value = "N", type = "int", default = 1000, scope = "entry"}
+decision-cot-window.help = "sliding window size in decisions for --decision-max-cot-share (0 = cumulative, default 1000)"
+decision-cot-window.doc = {type = "integer", default = "`1000`", text = "Sliding window of recent decisions used by `--decision-max-cot-share` and `GET /v1/stats` (`0` = cumulative)."}
+decision-cot-budget.flag = {value = "N", type = "budget", default = 512, scope = "entry"}
+decision-cot-budget.help = "default reasoning token budget for decision CoT escalations when a request leaves reasoning_budget out (default 512)"
+decision-cot-budget.doc = {type = "integer", default = "`512`", text = "Default reasoning token budget for decision CoT escalations and `thinking_mode: \"low\"`."}
 
 [bench]
 "-t".flag = {value = "LIST", type = "custom", section = "run"}

@@ -68,7 +68,7 @@ from pathlib import Path
 
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY, engine_key as grammar_key, gprompt_key
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, engine_key as bias_key
-from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, engine_key as logprobs_key
+from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, engine_key as logprobs_key, readout_keys
 from serve.engine import lifeline, suspend
 from serve.engine.console import LINES as CONSOLE_LINES, ConsoleLines  # noqa: F401
 from serve.engine.process_run import EngineRun, FATAL_PREFIXES  # noqa: F401
@@ -170,6 +170,20 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         if self.batch:
             tl = self.__dict__.setdefault("_tl", threading.local())
             tl.last = value
+
+    @property
+    def last_readout(self):
+        if self.batch:
+            tl = self.__dict__.setdefault("_tl", threading.local())
+            return getattr(tl, "last_readout", None)
+        return self.__dict__.get("_last_readout")
+
+    @last_readout.setter
+    def last_readout(self, value):
+        self.__dict__["_last_readout"] = value
+        if self.batch:
+            tl = self.__dict__.setdefault("_tl", threading.local())
+            tl.last_readout = value
 
     # The batch windows of the engine run in progress on this thread: (windows, tokens in them), counted from its
     # `BT` lines. Only the live figure of the status page; a finished request's windows are the engine's own (`windows`
@@ -788,7 +802,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         sf_mode = sampling.get("script_filter")
         sfk = f" script_filter={sf_mode}" if sf_mode in ("off", "auto", "ban-cjk", "ban-latin") else ""
         out = keys + ProcessEngine.projection_key(sampling) + bias_key(sampling.get(BIAS_KEY)) \
-            + gram + gp + rk + sfk + logprobs_key(sampling.get(LOGPROBS_KEY))
+            + gram + gp + rk + sfk + logprobs_key(sampling.get(LOGPROBS_KEY)) + readout_keys(sampling)
         if "\r" in out or "\n" in out or "\0" in out:
             raise ValueError("engine sampling keys must not contain line breaks or NUL bytes")
         return out

@@ -137,8 +137,8 @@ Flow SessionRequest::read_to(int64_t to) {
     if (fw > 1 && to > at && n - 1 - at <= kWindowReadMax && next_block_ >= blocks_.size() && ppl == nullptr) {
         // The slot reads the remaining text in batch windows, stopping at its turn checkpoint before the reply header.
         const bool batch = batch_first || (runtime_.slot0_solo() && runtime_.admit_slot == 0);
-        if (batch && (to == n - 1 || fold_turn_prefix(at, to, turn_at, rt_.session().prompt_fold_turn_limit(),
-                                                      runtime_.bs.size(), runtime_.admit_hold || rt_.batch_running()))) {
+        if (batch && req_readout.empty() && (to == n - 1 || fold_turn_prefix(at, to, turn_at, rt_.session().prompt_fold_turn_limit(),
+                                                                             runtime_.bs.size(), runtime_.admit_hold || rt_.batch_running()))) {
             batch_first = true;
             defer_read = at;
             fold_p0 = at;
@@ -372,7 +372,8 @@ Flow SessionRequest::read_to(int64_t to) {
         std::printf("ERR saving a conversation checkpoint failed: %s\n", runtime_.err.c_str());
         return Flow::error;
     }
-    if (part_checkpoint(to) && to == turn_at && to != root_at && turn_anchor) mark_turn_anchor(runtime_.checks, to);
+    if (part_checkpoint(to) && ((to == turn_at && to != root_at && turn_anchor) || to == ckpt_at))
+        mark_turn_anchor(runtime_.checks, to);
     mark_first_phase(FirstTokenTiming::Checkpoint);
     if (after_image && can_yield && n - 1 - at > kWindowReadMax && !runtime_.halted() && yield_requested()) return park_prompt(0);
     return Flow::proceed;

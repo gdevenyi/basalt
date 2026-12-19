@@ -30,6 +30,7 @@ from serve.service import Service
 from serve.util.ui_state import UIState, stream_state
 from serve.handler_body import BadBody, body_reading
 from serve.handler_chat import ChatRoutes
+from serve.handler_decisions import DECISION_POST_PATHS, DecisionRoutes, parse_decision_json
 from serve.handler_pages import CONTROL_BODY_MAX, page_routes
 from serve.handler_raw import RawRoutes
 from serve.api.openapi import docs_page, spec as openapi_spec
@@ -39,6 +40,7 @@ from serve.api.openapi import docs_page, spec as openapi_spec
 # editor or an HTTP tool) rather than a path that does not exist, so it is told the method, not "not found" (#1220).
 POST_ONLY_PATHS = frozenset({
     "/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses",
+    "/v1/systemone", "/v1/decisions", "/v1/decide",
     "/tokenize", "/detokenize", "/api/v1/generate", "/api/extra/generate/stream", "/api/extra/tokencount",
 })
 # OpenAI families this server has no route of at all: any path in one - the family or anything under it - is refused
@@ -93,7 +95,10 @@ HTTP_BODY_S = 60.0
 DRAIN_BODY_S = 2.0
 # Anthropic clients add /v1/messages to their base URL themselves, so a base URL that already ends in /v1 makes them
 # post /v1/v1/messages. These two paths mean the same as the real ones; nothing else is aliased.
-V1_V1_ALIASES = {"/v1/v1/messages": "/v1/messages", "/v1/v1/messages/count_tokens": "/v1/messages/count_tokens"}
+V1_V1_ALIASES = {
+    "/v1/v1/messages": "/v1/messages", "/v1/v1/messages/count_tokens": "/v1/messages/count_tokens",
+    "/v1/v1/systemone": "/v1/systemone", "/v1/v1/decisions": "/v1/decisions", "/v1/v1/decide": "/v1/decide",
+}
 # The page and its own data: with --web-port split from --port, these routes live on the web listener and the API
 # listener answers 404 for them (a client with the key through a tunnel must not open the monitor), while the web
 # listener answers 404 for the client APIs. The model controls (/load, /v1/load, /sleep, /wake, ...) belong to the
@@ -149,7 +154,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
     router = target if isinstance(target, Router) else Router([target])
     shared = router.shared                                  # the settings every model shares
 
-    class Handler(ChatRoutes, RawRoutes, page_routes(router, shared), body_reading(shared), BaseHTTPRequestHandler):
+    class Handler(ChatRoutes, RawRoutes, DecisionRoutes, page_routes(router, shared), body_reading(shared), BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"                       # SSE ends by closing the connection
         timeout = HTTP_BODY_S                               # StreamRequestHandler.setup puts it on the connection:
         # every header, body read and write carries the deadline, so no half-open client holds a thread forever
@@ -563,6 +568,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     startup = {"startup": router.registry.status()} if router.registry is not None else {}
                     self._json(200, {**status, "models": router.models(), "swap": router.swap_status(), **startup,
                                      **router.extra_fields()})
+            elif path == "/v1/stats":
+                if self._authorized():
+                    self._decision_stats(router)
             elif path in POST_ONLY_PATHS:
                 self._json(405, {"error": {"type": "invalid_request_error",
                                            "message": f"{path} answers a POST, not a GET"}}, headers={"Allow": "POST"})
@@ -619,7 +627,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 return
             try:
                 body_limit = CONTROL_BODY_MAX if own_what is not None else None
-                req = json.loads(self._body(body_limit) or b"{}")
+                raw_body = self._body(body_limit)
+                req = (parse_decision_json(raw_body, self.headers.get("Content-Encoding"))
+                       if path in DECISION_POST_PATHS else json.loads(raw_body or b"{}"))
                 if not isinstance(req, dict):
                     raise ValueError("send a JSON object")
                 if path in ("/sleep", "/wake"):
@@ -769,7 +779,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 # llama.cpp's tokenizer and template routes name no model: the shown one's tokenizer, as /props describes it
                 raw_model_optional = requested is None and path in (
                     "/tokenize", "/detokenize", "/apply-template", "/v1/completions", "/api/v1/generate",
-                    "/api/extra/generate/stream", "/api/extra/tokencount")
+                    "/api/extra/generate/stream", "/api/extra/tokencount",
+                    "/v1/systemone", "/v1/decisions", "/v1/decide")
                 router.await_model(requested)                # a model still being registered is waited for, bounded
                 self.svc = router.shown() if raw_model_optional else router.service_for(requested)
                 if self.svc is None and not router.multi and isinstance(requested, str) and requested.strip():
@@ -809,6 +820,12 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                         self._detokenize(req)
                     elif path == "/apply-template":
                         self._apply_template(req)
+                    elif path == "/v1/systemone":
+                        self._systemone(req)
+                    elif path == "/v1/decisions":
+                        self._decisions(req)
+                    elif path == "/v1/decide":
+                        self._decide(req)
                     else:
                         family = unimplemented_family(path)   # a family with no route here is not an unknown URL
                         if family is not None:

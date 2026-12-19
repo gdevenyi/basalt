@@ -27,6 +27,7 @@ class Dialect:
     reasoning_ban = ""                      # token text banned via logit_bias after a forced close so thinking cannot reopen
     forced_call_ends_reply = False          # a named tool_choice ends the reply after its one call
     nothink_lead = ""                       # text between a no-thinking prompt and a forced call's opening
+    empty_think_prefill = ""                # closed empty thought block appended for System-1 readout on none_effort dialects
     call_newlines = 2                       # newlines the model writes between its thinking and a call
     image_pad = "<|image_pad|>"             # the prompt token that stands for one row of an image's embeddings
     image_start = "<|vision_start|>"        # the token an image's pad run follows ("" : every pad is an image row)

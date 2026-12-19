@@ -114,6 +114,9 @@ Command line `--name`; the Where column says which config block takes it.
 | `totals-reset` | server | switch | off | Start the totals fresh: the current file moves to `.prev.json`. |
 | `cost-in`, `cost-out` | server | USD per million tokens, at least 0 | `0` | Price of a million input and output tokens, for the dollar figure in the totals. |
 | `cost-cache-write`, `cost-cache-hit` | server | USD per million tokens, at least 0 | `cost-in` | Price of a million new (written) and reused (cache-hit) input tokens. A price given on the command line wins over the one saved in the totals file; `POST /api/pricing` changes them while the server runs. |
+| `decision-max-cot-share` | entry or engine | number (0..1, negative = off) | `-1` (unlimited) | Cap the fraction of `/v1/systemone`, `/v1/decisions` and `/v1/decide` requests that escalate to chain-of-thought reasoning over `--decision-cot-window`. |
+| `decision-cot-window` | entry or engine | integer | `1000` | Sliding window of recent decisions used by `--decision-max-cot-share` and `GET /v1/stats` (`0` = cumulative). |
+| `decision-cot-budget` | entry or engine | integer | `512` | Default reasoning token budget for decision CoT escalations and `thinking_mode: "low"`. |
 | `mock-engine` | server | switch | off | Run a scripted engine instead of a model, for clients and tests; `model` is not needed. |
 | `script` | server | string, repeatable | a short greeting | The mock engine's answers, in turn; the last one repeats. |
 | `tokenizer` | server | directory | `pack/full/tokenizer` | The mock engine's tokenizer (a byte tokenizer if absent). |

@@ -4,7 +4,7 @@ from __future__ import annotations
 import queue
 import time
 
-from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
+from serve.api.logprobs import parse_line as logprob_line, parse_readout_line, token as logprob_token
 from serve.engine.errors import EngineDied, EngineError
 from serve.prompt import PromptText
 from serve.engine.process_control import ProgressDeadline, _WAKE, _attach_wake
@@ -56,6 +56,7 @@ class EngineSolo:
         self.progress = None
         self._reset_read()
         self.prefill_tok_s_mean = None
+        self.last_readout = None
         if text is not None:
             body = text.text
             clip = " clip=1" if text.clip else ""
@@ -126,6 +127,9 @@ class EngineSolo:
                 beat = time.monotonic()                   # transport liveness for the heartbeat
                 if line.startswith("P "):
                     lp = logprob_line(line.split()[1:])
+                    continue
+                if line.startswith("R "):
+                    self.last_readout = parse_readout_line(line.split()[1:])
                     continue
                 if line.startswith("T "):
                     clock.token()

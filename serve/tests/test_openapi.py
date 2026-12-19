@@ -19,7 +19,7 @@ TEMPLATE = ROOT / "serve/chat_template.jinja"
 # What the document names: every POST route of the server, the model list and one model, the tokenizer, the
 # server's own figures and the controls. A route added without a word in the document fails the drift check.
 COVERED = set(POST_ONLY_PATHS) | {
-    "/v1/models", "/v1/models/{model}", "/health", "/metrics", "/props", "/slots", "/status", "/v1/status",
+    "/v1/models", "/v1/models/{model}", "/health", "/metrics", "/props", "/slots", "/status", "/v1/status", "/v1/stats",
     "/v1/load", "/v1/unload", "/sleep", "/wake", "/pause", "/v1/vram", "/v1/trace", "/v1/cache/clear",
     "/v1/answer_now", "/apply-template",
 }

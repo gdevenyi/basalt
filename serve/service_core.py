@@ -5,6 +5,7 @@ import collections
 import threading
 import time
 
+from serve.api.decisions_core import DecisionBudget
 from serve.engine.mock import Engine
 from serve.frontend import LITERAL_TAGS, ChatTemplate
 from serve.prompt import CTX_SLACK
@@ -393,6 +394,7 @@ class ServiceCore:
         self.thinking_max_codeblocks = 0                 # complete ``` code blocks in thinking before ending it (0: off)
         self.force_call_on_reopen = False                # tools offered, no call or answer yet, and the model opens a second thinking block: close it and force a call
         self.anthropic_think_unasked = True               # "anthropic_thinking": "on_request" -> False
+        self.decision_budget = DecisionBudget()
         self._stop_ids = None
 
     def loaded(self) -> bool:

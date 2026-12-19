@@ -258,6 +258,26 @@ def _schemas() -> dict:
             "images": {"type": "boolean"}, "api_key": {"type": "boolean"}, "loaded": {"type": "boolean"},
             "loading": {"type": "boolean"}, "percent": {"type": ["number", "null"]},
             "progress": {"type": ["number", "null"]}, "message": {"type": ["string", "null"]}}},
+        "SystemOneRequest": {"type": "object", "required": ["questions"], "properties": {
+            "model": {"type": "string"}, "state": {}, "conversation": {"type": "array"},
+            "instructions": {"type": "string"}, "images": {"type": "array"}, "files": {"type": "array"},
+            "questions": {"type": "object"}, "layout": {"type": "string", "enum": ["state_first", "schema_first"]},
+            "debias": {"type": "string", "enum": ["none", "l0", "runoff"]}, "runoff": {"type": "boolean"},
+            "thinking_mode": {"type": "string", "enum": ["skip", "low"]}, "reasoning_effort": {"type": "string"},
+            "reasoning_margin": {"type": "number"}, "reasoning_budget": {"type": "integer"}}},
+        "DecisionsRequest": {"type": "object", "properties": {
+            "model": {"type": "string"}, "input": {}, "input_image": {}, "questions": {"type": "object"},
+            "predicate": {"type": "string"}, "choice": {}, "score": {},
+            "thinking_mode": {"type": "string", "enum": ["skip", "low"]}}},
+        "DecideRequest": {"type": "object", "properties": {
+            "model": {"type": "string"}, "state": {}, "question": {"type": "string"},
+            "options": {"type": "array", "items": {"type": "string"}},
+            "kind": {"type": "string", "enum": ["choice", "yes_no", "noul", "score"]},
+            "level": {"type": "string", "enum": ["raw", "L0"]}, "adaptive": {"type": "boolean"},
+            "tau": {"type": "number"}, "items": {"type": "array", "items": {"type": "object"}}}},
+        "DecisionStats": {"type": "object", "properties": {
+            "decisions": {"type": "integer"}, "escalated": {"type": "integer"},
+            "cot_share": {"type": "number"}, "window_cot_share": {"type": "number"}}},
     }
 
 
@@ -294,6 +314,14 @@ def _paths() -> dict:
                                                               "content": {"application/json": {"schema": _ref("ResponseObject")},
                                                                           "text/event-stream": {"schema": {"type": "string"}}}},
                                                       "400": _err(), "401": _err()}})},
+        "/v1/systemone": {"post": post("Decisions", "createSystemOne", "zero-decode typed multi-question decisions over shared state", "SystemOneRequest")},
+        "/v1/decisions": {"post": post("Decisions", "createDecision", "typed single or multi-question decisions", "DecisionsRequest")},
+        "/v1/decide": {"post": post("Decisions", "createDecide", "AnyJev single or batch decision with optional L0 debiasing and adaptive CoT", "DecideRequest")},
+        "/v1/stats": {"get": {"tags": ["Decisions"], "summary": "decision and adaptive CoT escalation counters",
+                              "operationId": "getDecisionStats",
+                              "responses": {"200": {"description": "the counters",
+                                                    "content": {"application/json": {"schema": _ref("DecisionStats")}}},
+                                            "401": _err()}}},
         "/v1/models": {"get": {"tags": ["Models"], "summary": "the loaded models", "operationId": "listModels",
                                "responses": {"200": {"description": "the list",
                                                      "content": {"application/json": {"schema": _ref("ModelList")}}},
@@ -361,7 +389,7 @@ def spec(version: str | None = None) -> dict:
                  "license": {"name": "MIT"}},
         "servers": [{"url": "./"}],   # the document's own place: a proxy prefix keeps every API call under it
         "security": [{"bearerAuth": []}, {"apiKey": []}],
-        "tags": [{"name": t} for t in ("Chat", "Messages", "Responses", "Models", "Tokenization", "Server",
+        "tags": [{"name": t} for t in ("Chat", "Messages", "Responses", "Decisions", "Models", "Tokenization", "Server",
                                        "Control", "Compat")],
         "paths": _paths(),
         "components": {"schemas": _schemas(), "securitySchemes": {

@@ -15,7 +15,8 @@ from serve.frontend import Event, OutputParser, ends_in_a_quote, forced_call
 from serve.prompt import CLIP_KEY, CTX_SLACK, REPLY_KEY, PromptText
 from serve.markup import TOOL_RETRY_MIN_ROOM, ToolMarkupHold, dead_markup_tail, markup_names, tool_retry_note
 from serve.util.text import IM_END, Detokenizer, StopMatcher, stop_strings
-from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, Channels as LogprobChannels, entry as logprob_entry
+from serve.api.logprobs import (CKPT_AT_KEY, DISPOSABLE_KEY, READOUT_KEY, REQUEST_KEY as LOGPROBS_KEY,
+                                 Channels as LogprobChannels, entry as logprob_entry)
 from serve.service_core import (KEEPALIVE_S, KV_GROW_ERR, QUOTE_CONTINUE_MAX, RATE_SAMPLES, ServiceCore, WRAP_SOFT_MAX,
                                 pass_effective)
 from serve.service_load import ServiceLoad
@@ -43,6 +44,35 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         self.history = primary.history
         self.monitor = primary.monitor
         self.request_ctx = primary.request_ctx
+        self.decision_budget = primary.decision_budget
+
+    def readout(self, ids: list[int], cand_ids: list[int], *, ckpt_at: int | None = None, disposable: bool = True,
+                cancel: threading.Event | None = None, embeddings: str | None = None, session: str | None = None) -> dict:
+        """Zero-decode exact full-vocab candidate logprob readout at the last prompt token."""
+        if not cand_ids:
+            raise ValueError("readout: candidate token ids must not be empty")
+        ev = cancel if cancel is not None else threading.Event()
+        sampling: dict = {READOUT_KEY: [int(i) for i in cand_ids], DISPOSABLE_KEY: bool(disposable)}
+        if ckpt_at is not None and 0 < ckpt_at < len(ids) - 1:
+            sampling[CKPT_AT_KEY] = int(ckpt_at)
+        par = bool(getattr(self.engine, "batch", 0))
+        ctx = contextlib.nullcontext() if par else self.fifo
+        with ctx:
+            for _ in self.engine.generate(ids, 0, sampling, ev, embeddings=embeddings, session=session):
+                pass
+            ro = getattr(self.engine, "last_readout", None)
+            last = getattr(self.engine, "last", None) or {}
+        if ro is None:
+            raise EngineError("engine did not return readout logprobs")
+        return {
+            "argmax_id": int(ro["argmax_id"]),
+            "argmax_lp": float(ro["argmax_lp"]),
+            "lse": float(ro["lse"]),
+            "logprobs": dict(ro["logprobs"]),
+            "prompt_tokens": int(last.get("prompt_tokens", len(ids))),
+            "reused": int(last.get("reused", 0)),
+            "prompt_ms": float(last.get("prompt_ms", 0.0)),
+        }
 
     def run(self, ids, thinking, tools, max_new, sampling, cancel, force=None, session=None,
             live=None, stream_tools: bool = True, pin_session: bool = False) -> Iterator[tuple[str, object]]:

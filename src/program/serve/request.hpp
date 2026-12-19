@@ -63,6 +63,9 @@ protected:
     int req_score_top{};
     int req_clip{};
     int req_logprobs{};   // logprobs=K: a P line ahead of every sent pick, with the K likeliest tokens (-1: off)
+    std::vector<int32_t> req_readout{};   // readout=id1,id2,...: exact full-vocab log-softmax R line at prompt end
+    int64_t req_ckpt_at{-1};              // ckpt_at=N: explicit conversation checkpoint boundary (shared state)
+    bool req_disposable{false};           // disposable=1: skip turn_at checkpointing (one-shot suffix)
     std::vector<float> req_bias{};
     std::string emb_path{};
     std::vector<int64_t> ids{};
@@ -159,8 +162,12 @@ protected:
     int64_t root_at{};
     int64_t media_at{};
     int64_t media_prefix_at{};
-    /// Whether the read stops at `to` with a conversation checkpoint: the root, either edge of the last picture, the turn.
-    bool part_checkpoint(int64_t to) const { return to == turn_at || to == root_at || to == media_at || to == media_prefix_at; }
+    int64_t ckpt_at{-1};
+    /// Whether the read stops at `to` with a conversation checkpoint: the root, either edge of the last picture, the
+    /// explicit shared-state boundary, or the turn.
+    bool part_checkpoint(int64_t to) const {
+        return to == turn_at || to == root_at || to == media_at || to == media_prefix_at || to == ckpt_at;
+    }
     int64_t at{};
     int64_t fold_p0{};
     /// A batch admission's short prompt part that its slot reads in the batch windows (BSlot::pend): its first position,

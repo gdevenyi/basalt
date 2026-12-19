@@ -7,7 +7,7 @@ import subprocess
 import threading
 import time
 
-from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
+from serve.api.logprobs import parse_line as logprob_line, parse_readout_line, token as logprob_token
 from serve.engine import suspend
 from serve.engine.errors import EngineDied, EngineSilent, WakeBlocked
 from serve.util import vram
@@ -552,6 +552,9 @@ class EngineControl:
                     raise self._died()
                 if line.startswith("P "):
                     lp = logprob_line(line.split()[1:])
+                    continue
+                if line.startswith("R "):
+                    self.last_readout = parse_readout_line(line.split()[1:])
                     continue
                 if line.startswith("T "):
                     clock.token()

@@ -3,6 +3,7 @@
 #include "basalt/core/progress.hpp"
 #include "../cli/tokens.hpp"
 #include "logprobs.hpp"
+#include "readout.hpp"
 
 #include <algorithm>
 
@@ -70,6 +71,11 @@ Flow Request::parse() {
     req_score = -1;
     req_score_top = 20;
     req_logprobs = -1;   // logprobs=K (0..20): each sent pick's log probability and the row's K likeliest tokens
+    req_readout.clear();
+    req_ckpt_at = -1;
+    req_disposable = false;
+    std::string req_readout_text;
+    bool req_readout_present = false;
     req_clip = 0;   // clip=1: the cap follows the room left after tokenizing or respelling the prompt
     auto req_script_filter = runtime_.o.script_filter;
     if (endp != nullptr) {   // GENI takes the same keys (image requests were always greedy); its
@@ -129,6 +135,9 @@ Flow Request::parse() {
             else if (key == "seed") { req_seed = std::strtoull(tok.c_str() + eq + 1, nullptr, 10); req_seed_given = true; }
             else if (key == "relax") req_relax = fv;
             else if (key == "logprobs") req_logprobs = std::atoi(tok.c_str() + eq + 1);
+            else if (key == "readout") { req_readout_text = tok.substr(eq + 1); req_readout_present = true; }
+            else if (key == "ckpt_at") req_ckpt_at = std::atoll(tok.c_str() + eq + 1);
+            else if (key == "disposable") req_disposable = std::atoi(tok.c_str() + eq + 1) != 0;
             else if (key == "clip") req_clip = std::atoi(tok.c_str() + eq + 1);
             else if (key == "ppl") req_ppl = std::atoi(tok.c_str() + eq + 1);
             else if (key == "ppl_t") req_ppl_t = std::atoi(tok.c_str() + eq + 1);
@@ -184,9 +193,18 @@ Flow Request::parse() {
     }
     else if (!(req_relax >= 0.0f && req_relax <= 1.0f)) bad = "relax: 0..1";
     else if (req_logprobs < -1 || req_logprobs > kMaxTopLogprobs) bad = "logprobs: 0 to 20 alternatives";
+    else if (req_ckpt_at < -1) bad = "ckpt_at: an integer >= 0";
     if (bad != nullptr) {
         std::printf("ERR sampling %s\n", bad);
         return Flow::next;
+    }
+
+    if (req_readout_present) {
+        std::string rerr;
+        if (!parse_readout_ids(req_readout_text.c_str(), runtime_.n_vocab, req_readout, rerr)) {
+            std::printf("ERR %s\n", rerr.c_str());
+            return Flow::next;
+        }
     }
 
     if (req_bias_present) {
@@ -237,8 +255,9 @@ Flow Request::parse() {
             ids_ok = cli::parse_i64_list(endp, ids, pe);
         }
     }
-    if (max_new < 1 || endp == nullptr || (geni && emb_path.empty()) || !ids_ok || ids.empty()) {
-        const char* why = !pe.empty() ? pe.c_str() : (max_new >= 1 && ids_ok && ids.empty() ? "prompt is empty" : "max_new");
+    const bool max_new_ok = max_new >= 1 || (max_new == 0 && !req_readout.empty());
+    if (!max_new_ok || endp == nullptr || (geni && emb_path.empty()) || !ids_ok || ids.empty()) {
+        const char* why = !pe.empty() ? pe.c_str() : (max_new_ok && ids_ok && ids.empty() ? "prompt is empty" : "max_new");
         std::printf("ERR bad request: %s\n", why);
         return Flow::next;
     }

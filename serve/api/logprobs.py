@@ -7,6 +7,9 @@ from __future__ import annotations
 
 # the engine-side key of a request: the handler stores the checked count of alternatives there
 REQUEST_KEY = "_logprobs"
+READOUT_KEY = "_readout"
+CKPT_AT_KEY = "_ckpt_at"
+DISPOSABLE_KEY = "_disposable"
 MAX_TOP = 20                                         # OpenAI's limit on top_logprobs, and the engine's
 
 
@@ -31,6 +34,33 @@ def checked(req: dict) -> int | None:
 def engine_key(top: int | None) -> str:
     """The engine protocol's ` logprobs=K`, or nothing."""
     return f" logprobs={int(top)}" if isinstance(top, int) and not isinstance(top, bool) and top >= 0 else ""
+
+
+def readout_keys(sampling: dict) -> str:
+    """The engine protocol's ` readout=...`, ` ckpt_at=N`, and ` disposable=1` keys, or nothing."""
+    out = ""
+    ids = sampling.get(READOUT_KEY)
+    if ids:
+        out += " readout=" + ",".join(str(int(i)) for i in ids)
+    ckpt = sampling.get(CKPT_AT_KEY)
+    if isinstance(ckpt, int) and not isinstance(ckpt, bool) and ckpt >= 0:
+        out += f" ckpt_at={ckpt}"
+    if sampling.get(DISPOSABLE_KEY):
+        out += " disposable=1"
+    return out
+
+
+def parse_readout_line(fields: list[str]) -> dict | None:
+    """`<argmax_id> <argmax_lp> <lse> [<id>:<lp> ...]` (an R line after its tag); None if malformed."""
+    try:
+        lps = {}
+        for f in fields[3:]:
+            i, _, v = f.partition(":")
+            lps[int(i)] = float(v)
+        return {"argmax_id": int(fields[0]), "argmax_lp": float(fields[1]),
+                "lse": float(fields[2]), "logprobs": lps}
+    except (IndexError, ValueError):
+        return None
 
 
 def parse_line(fields: list[str]) -> tuple[int, float, list[tuple[int, float]]] | None:

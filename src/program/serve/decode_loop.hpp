@@ -6,6 +6,7 @@
 
 #include "request.hpp"
 #include "logprobs.hpp"
+#include "readout.hpp"
 #include "reply_rows.hpp"
 #include "basalt/core/trace.hpp"
 #include "basalt/core/window_clock.hpp"
@@ -41,15 +42,17 @@ Flow Request::decode_loop(B& b) {
     if (cancelled) finish = "cancel";
 
     const std::vector<int64_t>& eos_ids = runtime_.o.eos_ids;
+    const bool readout_only = !req_readout.empty() && max_new == 0;
     std::vector<float> lp_rows;             // logprobs=K: the picks' rows (row_logprobs)
     std::vector<std::string> lp_fields;     // and each pick's P line fields, sent ahead of its T line
+    std::string readout_fields_s;           // readout=<ids>: R line fields at the last prompt row
     // the decode gap warnings (decode_gaps.hpp): the window record, and this slot's baselines it is judged against
     Clock::time_point prev_emit{};
     double idle0 = runtime_.gap_idle_ms;
     bool armed = false;
     basalt::core::WindowParts wp0{}, wp1{};
     WindowRecord rec;
-    while (!cancelled && produced_n < max_new && !batch_first) {   // (a batch slot's first token comes from the batch window)
+    while (!cancelled && (produced_n < max_new || (readout_only && first_window)) && !batch_first) {   // (a batch slot's first token comes from the batch window)
         Host::mark(-1);
         rec = WindowRecord{};   // this window's record, filled at its end
         int T = 1;
@@ -144,7 +147,7 @@ Flow Request::decode_loop(B& b) {
             a = b.accept_drafts(T);
         }
         int emit_a = a;   // last row whose pick is emitted (< e0 if grammar hits a dead end on row e0)
-        if (script_guard.on && ppl == nullptr && runtime_.script_vocab) {
+        if (script_guard.on && !readout_only && ppl == nullptr && runtime_.script_vocab) {
             const int max_emit = e0 + (int) std::max<int64_t>(0, max_new - produced_n);
             if (!script_guard.check_window(
                     runtime_.script_vocab.get(), outv.data(), e0, emit_a, a, max_emit, eos_ids, req_bias,
@@ -155,7 +158,7 @@ Flow Request::decode_loop(B& b) {
                 return Flow::error;
             }
         }
-        if (gguard != nullptr && gguard->on() && ppl == nullptr) {
+        if (gguard != nullptr && gguard->on() && !readout_only && ppl == nullptr) {
             std::shared_ptr<const std::vector<float>> g_sb;
             std::vector<float> g_user_bias;
             const std::vector<float>* g_bias_ptr = &req_bias;
@@ -219,7 +222,7 @@ Flow Request::decode_loop(B& b) {
                 scan_from = miss + 1;
             }
         }
-        if (req_logprobs >= 0 && ppl == nullptr && emit_a >= e0) {   // the picks are final: read their rows before the commit
+        if (req_logprobs >= 0 && !readout_only && ppl == nullptr && emit_a >= e0) {   // the picks are final: read their rows before the commit
             constexpr int S = basalt::kernels::kLogprobStride;
             lp_rows.resize((size_t) (emit_a + 1 - e0) * S);
             lp_fields.assign((size_t) emit_a + 1, std::string());
@@ -229,6 +232,16 @@ Flow Request::decode_loop(B& b) {
             }
             for (int i = e0; i <= emit_a; ++i)
                 lp_fields[(size_t) i] = logprob_fields(lp_rows.data() + (size_t) (i - e0) * S, outv[(size_t) i], req_logprobs);
+        }
+        readout_fields_s.clear();
+        if (!req_readout.empty() && first_window && ppl == nullptr) {
+            std::vector<float> lg((size_t) runtime_.n_vocab);
+            ReadoutResult rr_out;
+            if (!b.copy_logits(e0, lg.data()) || !compute_readout(lg.data(), runtime_.n_vocab, req_readout, rr_out)) {
+                std::printf("ERR readout: the head logits read failed\n");
+                return Flow::error;
+            }
+            readout_fields_s = readout_fields(rr_out, req_readout);
         }
         if (ppl != nullptr && !ppl_forced) {   // every row scored (unless ppl_score=0) and committed
             emit_a = a = T - 1;
@@ -254,10 +267,11 @@ Flow Request::decode_loop(B& b) {
         Host::mark(-1);
         // the picks this window sends and the rows it keeps: a window that ends the reply keeps no row past its
         // last pick, and that pick is the next token, as at any window's end
-        const ReplyRows rr = reply_rows(outv.data(), e0, emit_a, produced_n, max_new, eos_ids, ppl != nullptr);
+        const ReplyRows rr = readout_only ? ReplyRows{0, true, T}
+                                          : reply_rows(outv.data(), e0, emit_a, produced_n, max_new, eos_ids, ppl != nullptr);
         const int keep = grammar_dead ? std::max(e0 + 1, rr.keep) : rr.keep;
         // the draft launches first; the commit, the adaptive round and the output go in its shadow
-        const bool will_draft = !grammar_dead && !rr.ends && produced_n + rr.emit < max_new;
+        const bool will_draft = !readout_only && !grammar_dead && !rr.ends && produced_n + rr.emit < max_new;
         if constexpr (kSpec) b.note_draft_probs(from_sfx, n_neural);
         b.stamp_before_commit();
         if (!hold && !b.commit(keep, runtime_.err, 2)) {
@@ -280,6 +294,10 @@ Flow Request::decode_loop(B& b) {
             if (!hold) tier.after_commit();
             Host::mark(-1);
             const basalt::core::trace::Scope es(basalt::core::trace::Site::emit, &emit_ms_w);
+            if (!readout_fields_s.empty()) {
+                std::printf("R%s\n", readout_fields_s.c_str());
+                basalt::core::progress_beat();
+            }
             for (int i = e0; i <= emit_a && produced_n < max_new && !eos; ++i) {
                 if (req_logprobs >= 0 && ppl == nullptr) std::printf("P%s\n", lp_fields[(size_t) i].c_str());
                 std::printf("T %d\n", (int) outv[(size_t) i]);
@@ -352,6 +370,7 @@ Flow Request::decode_loop(B& b) {
         if (grammar_dead) { finish = "error"; break; }
         b.shed_low();
         if (runtime_.halted()) { finish = "cancel"; break; }
+        if (readout_only) finish = "stop";
         x = outv[(size_t) keep - 1];
         p += keep;
         b.stamp_loop_end();

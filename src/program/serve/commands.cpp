@@ -367,7 +367,8 @@ Flow Runtime::dispatch() {
         const long b = std::strtol(line.c_str() + (bimg ? 6 : 5), &e1, 10);
         char* e2 = nullptr;
         const long long mn = std::strtoll(e1, &e2, 10);
-        if (bs.empty() || b < 0 || b >= (long) bs.size() || bs[(size_t) b].active || mn < 1 || e2 == e1) {
+        const bool readout_zero = mn == 0 && e2 != nullptr && std::strstr(e2, " readout=") != nullptr;
+        if (bs.empty() || b < 0 || b >= (long) bs.size() || bs[(size_t) b].active || (mn < 1 && !readout_zero) || e2 == e1) {
             drop_gent_ref(*this, e2);
             std::printf("ERR BGEN: no such free slot (%d slots) or a bad max_new\n", o.batch);
             std::fflush(stdout);
@@ -379,7 +380,7 @@ Flow Runtime::dispatch() {
         const size_t more = rest.find(" more=1");
         admit_hold = more != std::string::npos;
         if (admit_hold) rest.erase(more, 7);
-        line = std::string(bimg ? "GENI 1" : "GEN 1") + rest;
+        line = std::string(mn == 0 ? (bimg ? "GENI 0" : "GEN 0") : (bimg ? "GENI 1" : "GEN 1")) + rest;
     }
     if (line == "QUIT") return Flow::quit;
     // the watchdog watches a request from here until this iteration ends, whichever way it ends
