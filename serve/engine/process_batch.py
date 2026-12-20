@@ -413,6 +413,9 @@ class EngineBatch:
                 self._release_control()
                 holding = False
                 if not cont:
+                    if slot is not None:
+                        self._hold(slot, size(), cancelled=cancel.is_set())
+                        self.stamp_slot(stamps, slot)
                     self._carry_run(carry, first, last0, True)
                     stamp_eff()
                     return

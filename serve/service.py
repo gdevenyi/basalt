@@ -47,7 +47,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         self.decision_budget = primary.decision_budget
 
     def readout(self, ids: list[int], cand_ids: list[int], *, ckpt_at: int | None = None, disposable: bool = True,
-                cancel: threading.Event | None = None, embeddings: str | None = None, session: str | None = None) -> dict:
+                cancel: threading.Event | None = None, embeddings: str | None = None, session: str | None = None,
+                stamps: dict | None = None) -> dict:
         """Zero-decode exact full-vocab candidate logprob readout at the last prompt token."""
         if not cand_ids:
             raise ValueError("readout: candidate token ids must not be empty")
@@ -57,8 +58,11 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
             sampling[CKPT_AT_KEY] = int(ckpt_at)
         par = bool(getattr(self.engine, "batch", 0))
         ctx = contextlib.nullcontext() if par else self.fifo
+        kw = {"embeddings": embeddings, "session": session}
+        if stamps is not None and "stamps" in inspect.signature(self.engine.generate).parameters:
+            kw["stamps"] = stamps
         with ctx:
-            for _ in self.engine.generate(ids, 0, sampling, ev, embeddings=embeddings, session=session):
+            for _ in self.engine.generate(ids, 0, sampling, ev, **kw):
                 pass
             ro = getattr(self.engine, "last_readout", None)
             last = getattr(self.engine, "last", None) or {}

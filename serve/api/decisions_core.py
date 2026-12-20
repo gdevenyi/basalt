@@ -435,19 +435,22 @@ def _stats_from_raw(raw_lps: list[float], argmax_is_label: bool, temperature: fl
 
 
 def _eval_codebook_once(svc, prompt_ids: list[int], codebook: dict, ckpt_at: int | None, embeddings: str | None,
-                        cancel, temperature: float = 1.0, disposable: bool = True) -> ReadoutStats:
+                        cancel, temperature: float = 1.0, disposable: bool = True,
+                        session: str | None = None, stamps: dict | None = None) -> ReadoutStats:
     """Run zero-decode readout over `codebook` (single-token, noul_words, or multi-level trie)."""
     mode = codebook["mode"]
     if mode == "single":
         cids = codebook["ids"]
-        res = svc.readout(prompt_ids, cids, ckpt_at=ckpt_at, disposable=disposable, cancel=cancel, embeddings=embeddings)
+        res = svc.readout(prompt_ids, cids, ckpt_at=ckpt_at, disposable=disposable, cancel=cancel,
+                          embeddings=embeddings, session=session, stamps=stamps)
         lps = [float(res["logprobs"].get(tid, -math.inf)) for tid in cids]
         return _stats_from_raw(lps, res["argmax_id"] in cids, temperature, res["prompt_tokens"], res["reused"])
 
     if mode == "noul_words":
         fids, tids = codebook["false_ids"], codebook["true_ids"]
         all_ids = list(dict.fromkeys(fids + tids))
-        res = svc.readout(prompt_ids, all_ids, ckpt_at=ckpt_at, disposable=disposable, cancel=cancel, embeddings=embeddings)
+        res = svc.readout(prompt_ids, all_ids, ckpt_at=ckpt_at, disposable=disposable, cancel=cancel,
+                          embeddings=embeddings, session=session, stamps=stamps)
         p_false = sum(math.exp(res["logprobs"][i]) for i in fids if math.isfinite(res["logprobs"].get(i, -math.inf)))
         p_true = sum(math.exp(res["logprobs"][i]) for i in tids if math.isfinite(res["logprobs"].get(i, -math.inf)))
         lp_false = math.log(p_false) if p_false > 0.0 else -math.inf
@@ -467,7 +470,8 @@ def _eval_codebook_once(svc, prompt_ids: list[int], codebook: dict, ckpt_at: int
             by_tok.setdefault(seqs[idx][depth], []).append(idx)
         cids = list(by_tok.keys())
         cur_ids = prompt_ids + prefix_extra
-        res = svc.readout(cur_ids, cids, ckpt_at=use_ckpt, disposable=True, cancel=cancel, embeddings=embeddings)
+        res = svc.readout(cur_ids, cids, ckpt_at=use_ckpt, disposable=True, cancel=cancel,
+                          embeddings=embeddings, session=session, stamps=stamps)
         in_tok += res["prompt_tokens"]
         cached_tok += res["reused"]
         if depth == 0:
@@ -526,7 +530,8 @@ def _unlink_emb(emb: str | None) -> None:
 
 
 def _cot_then_readout(svc, messages: list[dict], codebook: dict, reasoning_effort: str | None,
-                      reasoning_budget: int, image_access, cancel, temperature: float = 1.0) -> ReadoutStats:
+                      reasoning_budget: int, image_access, cancel, temperature: float = 1.0,
+                      session: str | None = None, stamps: dict | None = None) -> ReadoutStats:
     """Run bounded model-native CoT (stopped at dialect.reasoning_close), then exact 0-decode label readout."""
     clean_msgs, _ = _strip_split(messages)
     kw = {"enable_thinking": True, "reasoning_effort": reasoning_effort or "low"}
@@ -540,8 +545,11 @@ def _cot_then_readout(svc, messages: list[dict], codebook: dict, reasoning_effor
         sampling = {"temperature": 0.6, "top_p": 0.95, "top_k": 20, DISPOSABLE_KEY: True}
         par = bool(getattr(svc.engine, "batch", 0))
         ctx = contextlib.nullcontext() if par else svc.fifo
+        gen_kw = {"embeddings": emb, "session": session}
+        if stamps is not None:
+            gen_kw["stamps"] = stamps
         with ctx:
-            for tok_id in svc.engine.generate(prompt_ids, reasoning_budget, sampling, cancel, embeddings=emb):
+            for tok_id in svc.engine.generate(prompt_ids, reasoning_budget, sampling, cancel, **gen_kw):
                 if tok_id is None:
                     continue
                 tid = int(tok_id)
@@ -553,11 +561,11 @@ def _cot_then_readout(svc, messages: list[dict], codebook: dict, reasoning_effor
                 if stops.hit is not None:
                     break
         closed = stops.hit is not None
-        cue_text = ("" if closed else close_str) + (svc.dialect.answer_lead or "") + "\nAnswer:"
-        cue_ids = list(svc.tok.encode(cue_text, parse_special=True))
+        cue_text = ("" if closed else close_str) + (svc.dialect.answer_lead or "")
+        cue_ids = list(svc.tok.encode(cue_text, parse_special=True)) if cue_text else []
         final_ids = prompt_ids + gen_ids + cue_ids
         st = _eval_codebook_once(svc, final_ids, codebook, ckpt_at=None, embeddings=emb, cancel=cancel,
-                                 temperature=temperature, disposable=True)
+                                 temperature=temperature, disposable=True, session=session, stamps=stamps)
         st.output_tokens = len(gen_ids)
         st.reasoning_tokens = len(gen_ids)
         st.route = "cot"
@@ -594,11 +602,15 @@ def evaluate_question(
     recheck_margin: float | None = None,
     adaptive_cot: bool = False,
     tau: float = 0.5,
+    session: str | None = None,
+    stamps: dict | None = None,
 ) -> ReadoutStats:
     """Evaluate a single typed question with shared-state prefix reuse, optional debiasing, and optional CoT."""
     k = len(q.labels)
     budget_obj: DecisionBudget = svc.decision_budget
     cot_budget = int(reasoning_budget) if reasoning_budget is not None else budget_obj.default_budget
+    if stamps is None:
+        stamps = {}
 
     # Option canonicalization for caller-order invariance
     base_perm = _canonical_perm(q.labels, q.descriptions) if (canonical_order and q.kind == "choice") else list(range(k))
@@ -623,7 +635,8 @@ def evaluate_question(
         msgs, _ = build_messages_for_decision(state, conversation, top_instructions, q_pre, q_suf, images,
                                               layout=layout, system_prompt=COT_SYSTEM_PROMPT)
         budget_obj.try_reserve_cot(force=True)
-        st = _cot_then_readout(svc, msgs, codebook, reasoning_effort, cot_budget, image_access, cancel, temperature)
+        st = _cot_then_readout(svc, msgs, codebook, reasoning_effort, cot_budget, image_access, cancel, temperature,
+                               session=session, stamps=stamps)
         return _unpermute_stats(st, base_perm)
 
     def run_perm(order: list[int], state_override: Any = None, conv_override: Any = None,
@@ -635,7 +648,8 @@ def evaluate_question(
         msgs, has_split = build_messages_for_decision(use_state, use_conv, top_instructions, q_pre, q_suf, use_imgs, layout=layout)
         prompt_ids, ckpt_at, emb = _encode_with_ckpt(svc, msgs, has_split, "skip", None, image_access)
         try:
-            st = _eval_codebook_once(svc, prompt_ids, codebook, ckpt_at, emb, cancel, temperature=1.0, disposable=True)
+            st = _eval_codebook_once(svc, prompt_ids, codebook, ckpt_at, emb, cancel, temperature=1.0, disposable=True,
+                                     session=None if is_probe else session, stamps=None if is_probe else stamps)
         finally:
             _unlink_emb(emb)
         # Map positional logprobs back into q_work option order
@@ -651,11 +665,12 @@ def evaluate_question(
 
     # Runoff debiasing (NInfer style: pointwise yes/no -> shortlist -> rotated comparison)
     if debias == "runoff" and q_work.kind == "choice" and k >= 3:
-        st = _run_runoff(svc, state, conversation, top_instructions, q_work, images, image_access, cancel, layout, temperature)
+        st = _run_runoff(svc, state, conversation, top_instructions, q_work, images, image_access, cancel, layout, temperature,
+                         session=session, stamps=stamps)
         st = _unpermute_stats(st, base_perm)
         return _maybe_escalate(svc, st, state, conversation, top_instructions, q_work, base_perm, codebook,
                                images, image_access, cancel, layout, reasoning_effort, reasoning_margin,
-                               cot_budget, adaptive_cot, tau, temperature)
+                               cot_budget, adaptive_cot, tau, temperature, session=session, stamps=stamps)
 
     # L0 cyclic-rotation debiasing (AnyJev)
     if debias == "l0" and k >= 2:
@@ -735,7 +750,7 @@ def evaluate_question(
     st = _unpermute_stats(st, base_perm)
     return _maybe_escalate(svc, st, state, conversation, top_instructions, q_work, base_perm, codebook,
                            images, image_access, cancel, layout, reasoning_effort, reasoning_margin,
-                           cot_budget, adaptive_cot, tau, temperature)
+                           cot_budget, adaptive_cot, tau, temperature, session=session, stamps=stamps)
 
 
 def _unpermute_stats(st: ReadoutStats, base_perm: list[int]) -> ReadoutStats:
@@ -755,7 +770,8 @@ def _unpermute_stats(st: ReadoutStats, base_perm: list[int]) -> ReadoutStats:
 def _maybe_escalate(svc, st: ReadoutStats, state, conversation, top_instructions, q_work: QuestionSpec,
                     base_perm: list[int], codebook: dict, images, image_access, cancel, layout: str,
                     reasoning_effort: str | None, reasoning_margin: float | None, cot_budget: int,
-                    adaptive_cot: bool, tau: float, temperature: float) -> ReadoutStats:
+                    adaptive_cot: bool, tau: float, temperature: float,
+                    session: str | None = None, stamps: dict | None = None) -> ReadoutStats:
     budget_obj: DecisionBudget = svc.decision_budget
     trigger_margin = reasoning_margin is not None and st.margin < float(reasoning_margin)
     trigger_tau = adaptive_cot and st.log_margin < float(tau)
@@ -774,7 +790,8 @@ def _maybe_escalate(svc, st: ReadoutStats, state, conversation, top_instructions
         "label_mass": st.label_mass,
         "argmax_is_label": st.argmax_is_label,
     }
-    cot_st = _cot_then_readout(svc, msgs, codebook, reasoning_effort, cot_budget, image_access, cancel, temperature)
+    cot_st = _cot_then_readout(svc, msgs, codebook, reasoning_effort, cot_budget, image_access, cancel, temperature,
+                               session=session, stamps=stamps)
     cot_st = _unpermute_stats(cot_st, base_perm)
     cot_st.input_tokens += st.input_tokens
     cot_st.cached_tokens += st.cached_tokens
@@ -783,7 +800,8 @@ def _maybe_escalate(svc, st: ReadoutStats, state, conversation, top_instructions
 
 
 def _run_runoff(svc, state, conversation, top_instructions, q_work: QuestionSpec, images, image_access,
-                cancel, layout: str, temperature: float) -> ReadoutStats:
+                cancel, layout: str, temperature: float,
+                session: str | None = None, stamps: dict | None = None) -> ReadoutStats:
     """Pointwise Yes/No scoring per option, shortlist covering 99% odds (>=3), then balanced comparison."""
     k = len(q_work.labels)
     noul_cb = build_codebook(svc.tok, 2, "noul")
@@ -799,7 +817,8 @@ def _run_runoff(svc, state, conversation, top_instructions, q_work: QuestionSpec
         msgs, has_split = build_messages_for_decision(state, conversation, top_instructions, q_pre, q_suf, images, layout=layout)
         pids, ckpt_at, emb = _encode_with_ckpt(svc, msgs, has_split, "skip", None, image_access)
         try:
-            pst = _eval_codebook_once(svc, pids, noul_cb, ckpt_at, emb, cancel, temperature=1.0, disposable=True)
+            pst = _eval_codebook_once(svc, pids, noul_cb, ckpt_at, emb, cancel, temperature=1.0, disposable=True,
+                                      session=session, stamps=stamps)
         finally:
             _unlink_emb(emb)
         in_tok += pst.input_tokens
@@ -831,7 +850,8 @@ def _run_runoff(svc, state, conversation, top_instructions, q_work: QuestionSpec
         msgs, has_split = build_messages_for_decision(state, conversation, top_instructions, q_pre, q_suf, images, layout=layout)
         pids, ckpt_at, emb = _encode_with_ckpt(svc, msgs, has_split, "skip", None, image_access)
         try:
-            rst = _eval_codebook_once(svc, pids, sub_cb, ckpt_at, emb, cancel, temperature=1.0, disposable=True)
+            rst = _eval_codebook_once(svc, pids, sub_cb, ckpt_at, emb, cancel, temperature=1.0, disposable=True,
+                                      session=session, stamps=stamps)
         finally:
             _unlink_emb(emb)
         in_tok += rst.input_tokens

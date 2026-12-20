@@ -400,8 +400,8 @@ class TestDecisionCoreFeatures(unittest.TestCase):
 
         def readout_fn(ids, cand_ids, _emb):
             txt = tok.decode(ids)
-            # Fast pass has tiny margin (0.1 -> triggers CoT); post-CoT ("Answer:") is decisive!
-            if "Answer:" in txt:
+            # Fast pass has tiny margin (0.1 -> triggers CoT); post-CoT ("reason</think>") is decisive!
+            if "reason</think>" in txt:
                 return {a_id: 5.0, b_id: 0.0}
             return {a_id: 0.1, b_id: 0.0}
 

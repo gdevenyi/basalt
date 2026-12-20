@@ -85,7 +85,7 @@ class DecisionRoutes:
         self._take_turn(False)
         self.svc.load()
         cancel = self._client_cancel()
-        result = runner(self.svc, req, self._image_access(), cancel)
+        result = runner(self.svc, req, self._image_access(), cancel, session=self._session_id(req))
         self._json(200, result)
 
     def _systemone(self, req: dict) -> None:

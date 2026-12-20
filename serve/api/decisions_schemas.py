@@ -211,7 +211,8 @@ def _format_answer(q: QuestionSpec, st: ReadoutStats) -> dict[str, Any]:
     return base
 
 
-def _eval_box(svc, state, conv, top_inst: str, q: QuestionSpec, images, image_access, cancel, opts: dict) -> tuple[dict, int, int, int]:
+def _eval_box(svc, state, conv, top_inst: str, q: QuestionSpec, images, image_access, cancel, opts: dict,
+              session: str | None = None, stamps: dict | None = None) -> tuple[dict, int, int, int]:
     """Evaluate 4-edge bounding box [x_min, y_min, x_max, y_max] sharing image+state prefix."""
     edges = ("x_min", "y_min", "x_max", "y_max")
     coords: list[float] = []
@@ -226,7 +227,8 @@ def _eval_box(svc, state, conv, top_inst: str, q: QuestionSpec, images, image_ac
             descriptions=q.descriptions,
             step=q.step,
         )
-        st = evaluate_question(svc, state, conv, top_inst, eq, images, image_access, cancel, **opts)
+        st = evaluate_question(svc, state, conv, top_inst, eq, images, image_access, cancel,
+                               session=session, stamps=stamps, **opts)
         val = sum(float(lbl) * p for lbl, p in zip(q.labels, st.probs))
         coords.append(round(min(1.0, max(0.0, val)), 6))
         edge_info[edge] = {"value": coords[-1], "confidence": round(st.confidence, 8), "label_mass": round(st.label_mass, 8)}
@@ -243,7 +245,7 @@ def _eval_box(svc, state, conv, top_inst: str, q: QuestionSpec, images, image_ac
     return ans, in_tok, cached_tok, out_tok
 
 
-def run_systemone(svc, req: dict, image_access, cancel) -> dict[str, Any]:
+def run_systemone(svc, req: dict, image_access, cancel, session: str | None = None) -> dict[str, Any]:
     """Execute POST /v1/systemone."""
     questions = req.get("questions")
     if not isinstance(questions, dict) or not (1 <= len(questions) <= 64):
@@ -261,15 +263,18 @@ def run_systemone(svc, req: dict, image_access, cancel) -> dict[str, Any]:
 
     answers: dict[str, Any] = {}
     in_tok = cached_tok = out_tok = 0
+    stamps: dict = {}
     for q in qspecs:
         if q.kind == "box":
-            ans, it, ct, ot = _eval_box(svc, state, conv, top_inst, q, images, image_access, cancel, opts)
+            ans, it, ct, ot = _eval_box(svc, state, conv, top_inst, q, images, image_access, cancel, opts,
+                                        session=session, stamps=stamps)
             answers[q.qid] = ans
             in_tok += it
             cached_tok += ct
             out_tok += ot
         else:
-            st = evaluate_question(svc, state, conv, top_inst, q, images, image_access, cancel, **opts)
+            st = evaluate_question(svc, state, conv, top_inst, q, images, image_access, cancel,
+                                   session=session, stamps=stamps, **opts)
             answers[q.qid] = _format_answer(q, st)
             in_tok += st.input_tokens
             cached_tok += st.cached_tokens
@@ -281,7 +286,7 @@ def run_systemone(svc, req: dict, image_access, cancel) -> dict[str, Any]:
     }
 
 
-def run_decisions(svc, req: dict, image_access, cancel) -> dict[str, Any]:
+def run_decisions(svc, req: dict, image_access, cancel, session: str | None = None) -> dict[str, Any]:
     """Execute POST /v1/decisions (OpenAI Decisions API)."""
     if "input" not in req and "state" not in req and "conversation" not in req:
         raise ValueError("input: required")
@@ -294,6 +299,7 @@ def run_decisions(svc, req: dict, image_access, cancel) -> dict[str, Any]:
     if not isinstance(top_inst, str):
         raise ValueError("instructions: expected a string")
     opts = _parse_common_opts(req)
+    stamps: dict = {}
 
     # Support either keyed `questions` dict or single inline predicate/choice/score decision
     if "questions" in req:
@@ -304,7 +310,8 @@ def run_decisions(svc, req: dict, image_access, cancel) -> dict[str, Any]:
         results: dict[str, Any] = {}
         in_tok = cached_tok = out_tok = 0
         for q in qspecs:
-            st = evaluate_question(svc, state, conv, top_inst, q, images, image_access, cancel, **opts)
+            st = evaluate_question(svc, state, conv, top_inst, q, images, image_access, cancel,
+                                   session=session, stamps=stamps, **opts)
             results[q.qid] = _format_answer(q, st)
             in_tok += st.input_tokens
             cached_tok += st.cached_tokens
@@ -334,7 +341,8 @@ def run_decisions(svc, req: dict, image_access, cancel) -> dict[str, Any]:
     else:
         raise ValueError("expected one of 'questions', 'predicate', 'choice', or 'score'")
 
-    st = evaluate_question(svc, state, conv, top_inst, q, images, image_access, cancel, **opts)
+    st = evaluate_question(svc, state, conv, top_inst, q, images, image_access, cancel,
+                           session=session, stamps=stamps, **opts)
     ans = _format_answer(q, st)
     return {
         "object": "decision",
@@ -418,7 +426,7 @@ def _state_group_key(state: Any, conv: Any, images: list[dict]) -> str:
     return json.dumps({"s": state, "c": conv, "i": images}, ensure_ascii=False, sort_keys=True, default=str)
 
 
-def run_decide(svc, req: dict, image_access, cancel) -> dict[str, Any]:
+def run_decide(svc, req: dict, image_access, cancel, session: str | None = None) -> dict[str, Any]:
     """Execute POST /v1/decide (AnyJev single item or batch `items` grouped by shared state/images)."""
     defaults = {k: v for k, v in req.items() if k != "items"}
     if "items" in req:
@@ -432,9 +440,11 @@ def run_decide(svc, req: dict, image_access, cancel) -> dict[str, Any]:
             groups.setdefault(_state_group_key(st_v, conv_v, imgs_v), []).append(idx)
         stats_by_idx: list[ReadoutStats | None] = [None] * len(parsed)
         for idxs in groups.values():
+            grp_stamps: dict = {}
             for idx in idxs:
                 st_v, conv_v, imgs_v, q, opts = parsed[idx]
-                stats_by_idx[idx] = evaluate_question(svc, st_v, conv_v, "", q, imgs_v, image_access, cancel, **opts)
+                stats_by_idx[idx] = evaluate_question(svc, st_v, conv_v, "", q, imgs_v, image_access, cancel,
+                                                      session=session, stamps=grp_stamps, **opts)
         # Optional batch prior across homogeneous items
         if req.get("prior") == "batch" and all(s is not None for s in stats_by_idx):
             apply_batch_prior([s for s in stats_by_idx if s is not None],
@@ -444,5 +454,5 @@ def run_decide(svc, req: dict, image_access, cancel) -> dict[str, Any]:
         return {"decisions": decisions}
 
     st_v, conv_v, imgs_v, q, opts = _parse_decide_item(req, {})
-    st = evaluate_question(svc, st_v, conv_v, "", q, imgs_v, image_access, cancel, **opts)
+    st = evaluate_question(svc, st_v, conv_v, "", q, imgs_v, image_access, cancel, session=session, stamps={}, **opts)
     return _format_decide_resp(q, st)
